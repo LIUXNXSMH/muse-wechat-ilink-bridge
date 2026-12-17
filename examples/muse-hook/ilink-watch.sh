@@ -239,6 +239,20 @@ maybe_delayed_ack() {
   [ -z "$key" ] && return 0
   prev_key=$(jq -r '.key // empty' "$ACK_STATE" 2>/dev/null || true)
   [ "$key" = "$prev_key" ] && return 0
+  # 确认句只给长任务（2026-12-17 主人反馈：问问题一直说收到
+  # 正在处理、不给实际回答）：简单句/闲聊/提问不发确认，等
+  # worker 直接给答案；只有任务型消息（生成/制作/处理/查/
+  # 上品/投放/下载/上传/写/翻译/整理/分析等）或带媒体才发。
+  local text kinds
+  text=$(jq -r '[.msgs[]? | .text // ""] | join(" ")' "$PENDING" 2>/dev/null || true)
+  kinds=$(jq -r '[.msgs[]? | .kind // "text"] | join(",")' "$PENDING" 2>/dev/null || true)
+  case "$kinds" in *image*|*video*|*file*|*voice*) ;;
+    *)
+      case "$text" in
+        *视频*|*生成*|*制作*|*做一个*|*做条*|*做个*|*帮我*|*处理*|*查一下*|*查询*|*上品*|*投放*|*下载*|*上传*|*写一*|*翻译*|*整理*|*分析*|*图片*|*文案*) ;;
+        *) return 0 ;;
+      esac ;;
+  esac
   to=$(jq -r '.msgs[0].from_user_id // empty' "$PENDING" 2>/dev/null || true)
   first_id=$(jq -r '.msgs[0].message_id // empty' "$PENDING" 2>/dev/null || true)
   [ -z "$to" ] && return 0

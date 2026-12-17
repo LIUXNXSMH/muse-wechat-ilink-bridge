@@ -386,7 +386,7 @@ class HookIntegrationTest(unittest.TestCase):
         pend_path = os.path.join(self.state, "ilink-pending.json")
         with open(pend_path, "w") as f:
             json.dump({"msgs": [{"from_user_id": "owner1",
-                                  "message_id": 42}]}, f)
+                                  "message_id": 42, "text": "帮我做一个视频"}]}, f)
         # Fresh pending: worker may still claim fast, no ack spam.
         calls = self.run_hook()
         self.assertNotIn("PROACTIVE", calls)
@@ -397,6 +397,16 @@ class HookIntegrationTest(unittest.TestCase):
         calls = self.run_hook()
         self.assertEqual(calls.count("PROACTIVE owner1"), 1)
         self.assertIn("ack-42", calls)
+        open(self.calls, "w").close()
+        calls = self.run_hook()
+        self.assertNotIn("PROACTIVE", calls)
+        # Simple questions never get the ack, even when aged:
+        # they must be answered directly, not confirmed.
+        with open(pend_path, "w") as f:
+            json.dump({"msgs": [{"from_user_id": "owner1",
+                                  "message_id": 43,
+                                  "text": "你好，今天怎么样"}]}, f)
+        os.utime(pend_path, (old, old))
         open(self.calls, "w").close()
         calls = self.run_hook()
         self.assertNotIn("PROACTIVE", calls)
