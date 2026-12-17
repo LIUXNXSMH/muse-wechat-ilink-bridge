@@ -60,6 +60,16 @@ fi
 # 存活心跳：每轮都 touch，看门狗凭它判断 hook 是不是还在跑。
 # 拿不到锁的实例安静退出，不 touch。
 touch "$STATE_DIR/ilink-heartbeat"
+# 媒体保留清理（主人 2026-12-17 定）：微信发来的图片/各类文档文件
+# 保留 15 天，超期自动删除；只删数据目录 media/ 内的下载媒体，
+# 不动记忆与其它资料。每天至多检查一次，失败不阻塞轮询；
+# dry-run 不删。--max-total-mb 给足额，只按年龄删、不按容量删新文件。
+PRUNE_STAMP=$STATE_DIR/ilink-media-prune.stamp
+if [ "${HATCH_HOOK_DRY_RUN:-0}" != "1" ] && { [ ! -f "$PRUNE_STAMP" ] || [ -n "$(find "$PRUNE_STAMP" -mmin +1440 2>/dev/null || true)" ]; }; then
+  touch "$PRUNE_STAMP" 2>/dev/null || true
+  python3 "${ILINK_CLIENT:-$BRIDGE/ilink.py}" prune-media \
+    --max-age-days 15 --max-total-mb 1000000 >/dev/null 2>&1 || true
+fi
 PENDING=$STATE_DIR/ilink-pending.json
 PROC=$STATE_DIR/ilink-processing.json
 WARM=$STATE_DIR/ilink-warm.json
