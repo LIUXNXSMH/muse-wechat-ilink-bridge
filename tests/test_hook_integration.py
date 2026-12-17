@@ -46,7 +46,10 @@ trace = os.environ["TRACE_CALLS"]
 HERE = os.path.dirname(os.path.abspath(__file__))
 CURSOR_FILE = os.path.join(HERE, "cursor")
 FAIL_ONCE_FILE = os.path.join(HERE, "fail_commit_once")
-if len(sys.argv) > 1 and sys.argv[1] == "typing":
+if len(sys.argv) > 1 and sys.argv[1] == "proactive":
+    with open(trace, "a") as f:
+        f.write("PROACTIVE " + " ".join(sys.argv[2:]) + "\\n")
+elif len(sys.argv) > 1 and sys.argv[1] == "typing":
     with open(trace, "a") as f:
         f.write("TYPING " + " ".join(sys.argv[2:]) + "\\n")
 elif len(sys.argv) > 1 and sys.argv[1] == "poll":
@@ -371,6 +374,32 @@ class HookIntegrationTest(unittest.TestCase):
                                   for n in (11, 12, 13)]}, f)
         calls = self.run_hook()
         self.assertIn('WAKE pending_wechat_messages {"count":3', calls)
+
+
+    def test_unclaimed_pending_gets_delayed_ack_once(self):
+        # 2026-12-17 owner: "every time I have to ask before it
+        # starts". If the worker has not claimed within 15s (wake
+        # turn queued behind other turns in the delivery chat),
+        # the bridge itself sends one "received, working on it"
+        # ack instead of staying silent until the user asks again.
+        import time
+        pend_path = os.path.join(self.state, "ilink-pending.json")
+        with open(pend_path, "w") as f:
+            json.dump({"msgs": [{"from_user_id": "owner1",
+                                  "message_id": 42}]}, f)
+        # Fresh pending: worker may still claim fast, no ack spam.
+        calls = self.run_hook()
+        self.assertNotIn("PROACTIVE", calls)
+        # Aged pending: exactly one ack, then no repeats.
+        old = time.time() - 60
+        os.utime(pend_path, (old, old))
+        open(self.calls, "w").close()
+        calls = self.run_hook()
+        self.assertEqual(calls.count("PROACTIVE owner1"), 1)
+        self.assertIn("ack-42", calls)
+        open(self.calls, "w").close()
+        calls = self.run_hook()
+        self.assertNotIn("PROACTIVE", calls)
 
 
 if __name__ == "__main__":

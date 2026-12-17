@@ -82,6 +82,7 @@ PROC=$STATE_DIR/ilink-processing.json
 WARM=$STATE_DIR/ilink-warm.json
 COMMIT_PENDING=$STATE_DIR/ilink-commit-pending.json
 WAKE_STATE=$STATE_DIR/ilink-wake-state.json
+ACK_STATE=$STATE_DIR/ilink-ack-state.json
 RESCAN=$BRIDGE/rescan_notified
 POLLLOG=$BRIDGE/poll.log
 ALERT=$BRIDGE/alert-state.json
@@ -165,7 +166,7 @@ flush_commit_pending() {
 }
 
 # 热态守候：worker 回复后不退出、由 ilink-warm-wait.sh 维护 ilink-warm.json
-# 标记（心跳 + 总时长上限）。心跳新鲜（<=45s）且未过总上限时，说明已有一个
+# 标记（心跳 + 总时长上限）。心跳新鲜（<=15s，warm-wait 每1s写一次）且未过总上限时，说明已有一个
 # 上下文就绪的 worker 在盯着队列——本脚本只管落盘/点亮输入，不再重复 wake；
 # 标记过期即视为 worker 已死，自动恢复正常 wake（自愈）。
 warm_alive() {
@@ -175,7 +176,7 @@ warm_alive() {
   until_n=$(jq -r '.until // 0' "$WARM" 2>/dev/null || echo 0)
   case "$hb" in ''|*[!0-9]*) return 1 ;; esac
   case "$until_n" in ''|*[!0-9]*) return 1 ;; esac
-  [ $((NOW - hb)) -le 45 ] && [ "$until_n" -gt "$NOW" ]
+  [ $((NOW - hb)) -le 15 ] && [ "$until_n" -gt "$NOW" ]
 }
 
 # 告警状态读写（jq，原子写；dry-run 不写状态，保持纯净）
@@ -195,7 +196,7 @@ aset() {
 # 旧逻辑每轮（5s）都 wake 一次，重复唤醒在交付对话里排队堆积
 # （实测积压 459 个），真正认领的 worker 反而被堵在队列后面，
 # 越等越久。改法：同一批只 wake 一次，之后安静等待；满
-# ILINK_REWAKE_SECS（默认 90s）仍未认领才补 wake 一次（worker
+# ILINK_REWAKE_SECS（默认 45s）仍未认领才补 wake 一次（worker
 # 死了/唤醒丢了的自愈），卡住告警到期时照常 wake 带出。
 batch_key() {
   jq -r '[.msgs[]? | (.message_id // "" | tostring)] | join(",")' "$1" 2>/dev/null || echo ""
@@ -209,8 +210,8 @@ record_wake() {
 # 返回 0 = 应该 wake（新批次/补唤醒到期），1 = 已唤醒过、安静等
 should_wake() {
   [ "$DRY" = "1" ] && return 0
-  local key=$1 prev_key prev_at rewake=${ILINK_REWAKE_SECS:-90}
-  case "$rewake" in ''|*[!0-9]*) rewake=90 ;; esac
+  local key=$1 prev_key prev_at rewake=${ILINK_REWAKE_SECS:-45}
+  case "$rewake" in ''|*[!0-9]*) rewake=45 ;; esac
   prev_key=$(jq -r '.key // empty' "$WAKE_STATE" 2>/dev/null || true)
   prev_at=$(jq -r '.last_wake_at // 0' "$WAKE_STATE" 2>/dev/null || echo 0)
   case "$prev_at" in ''|*[!0-9]*) prev_at=0 ;; esac
@@ -219,6 +220,35 @@ should_wake() {
     return 1
   fi
   return 0
+}
+
+
+# 延迟确认（2026-12-17 主人强调：每次都要问才开始）：消息落盘后
+# 若 worker 15 秒内没认领（wake turn 在交付对话排队、warm 标记
+# 抑制 wake 等），桥自己先发一句“收到，正在处理”确认，绝不让
+# 主人对着沉默追问。worker 正常认领（<15s）时不发，不刷屏；
+# 同批只发一次（ack-state 记批次 key，幂等键 ack-<首条id>）。
+maybe_delayed_ack() {
+  [ "$DRY" = "1" ] && return 0
+  local ack_after=${ILINK_ACK_AFTER_SECS:-15} mtime age key prev_key to first_id
+  case "$ack_after" in ''|*[!0-9]*) ack_after=15 ;; esac
+  mtime=$(stat -c %Y "$PENDING" 2>/dev/null || echo "$NOW")
+  age=$((NOW - mtime))
+  [ "$age" -lt "$ack_after" ] && return 0
+  key=$(batch_key "$PENDING")
+  [ -z "$key" ] && return 0
+  prev_key=$(jq -r '.key // empty' "$ACK_STATE" 2>/dev/null || true)
+  [ "$key" = "$prev_key" ] && return 0
+  to=$(jq -r '.msgs[0].from_user_id // empty' "$PENDING" 2>/dev/null || true)
+  first_id=$(jq -r '.msgs[0].message_id // empty' "$PENDING" 2>/dev/null || true)
+  [ -z "$to" ] && return 0
+  if python3 "${ILINK_CLIENT:-$BRIDGE/ilink.py}" proactive "$to" \
+       "收到，正在处理，好了发你" --key "ack-$first_id" >/dev/null 2>&1; then
+    local tmp="$ACK_STATE.tmp.$$"
+    jq -n --arg k "$key" --argjson t "$NOW" '{key: $k, acked_at: $t}' \
+      > "$tmp" 2>/dev/null && mv "$tmp" "$ACK_STATE" 2>/dev/null || true
+    log "delayed ack sent for pending batch aged ${age}s"
+  fi
 }
 
 # Hardened fork: no background version check / update offers.
@@ -261,6 +291,7 @@ if [ -s "$PENDING" ]; then
       aset stuck_last "$NOW"
       extra=",\"stuck_alert\":true,\"stuck_minutes\":$(( (NOW - stuck_since) / 60 ))"
     fi
+    maybe_delayed_ack
     if warm_alive; then
       log "warm worker on duty, $cnt pending left to it"
       silent "warm worker on duty"
