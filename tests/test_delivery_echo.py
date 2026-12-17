@@ -171,12 +171,14 @@ class SendRecordsPendingTest(unittest.TestCase):
                          ["ilink/bot/sendmessage"])
         calls.clear()
         ilink._typing_mark("u1", True)
-        with mock.patch.object(ilink, "api", side_effect=fake_api):
+        with mock.patch.object(ilink, "api", side_effect=fake_api), \
+                mock.patch("subprocess.Popen") as popen:
             code, out = _run(ilink.cmd_send, "u1", "ctx-1", "hi again")
         self.assertIn("SEND_OK", out)
-        typing = [c for c in calls if c[0].endswith("sendtyping")]
-        self.assertEqual(len(typing), 1)
-        self.assertEqual(typing[0][1]["status"], 2)
+        # Typing stop is detached so it cannot stall the send path.
+        self.assertEqual(popen.call_count, 1)
+        self.assertEqual(popen.call_args[0][0][-3:],
+                         ["typing", "u1", "stop"])
         self.assertFalse(ilink._typing_lit_recently("u1"))
 
     def test_proactive_records_pending(self):

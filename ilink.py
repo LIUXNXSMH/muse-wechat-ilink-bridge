@@ -2811,15 +2811,16 @@ def _typing_stop_quiet(to_user_id, token):
     if not _typing_lit_recently(to_user_id):
         return
     _typing_mark(to_user_id, False)
+    # Detached: the reply is already delivered; the typing-stop API
+    # call (~1-2s) must not hold the send command/worker hostage
+    # (owner timed 12s for a simple reply, 2026-12-17).
     try:
-        ticket = _typing_ticket(to_user_id, token)
-        if not ticket:
-            return
-        api("POST", "ilink/bot/sendtyping",
-            {"ilink_user_id": to_user_id, "typing_ticket": ticket,
-             "status": 2,
-             "base_info": {"channel_version": CHANNEL_VERSION}},
-            token=token, timeout=5)
+        import subprocess
+        subprocess.Popen(
+            [sys.executable, os.path.abspath(__file__),
+             "typing", to_user_id, "stop"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True)
     except Exception:
         pass
 
