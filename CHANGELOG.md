@@ -13,3 +13,4 @@
 - fix: 媒体上传 CDN 间歇 HTTP 500——上传失败自动重试 5 次，每次重新申请上传地址；视频超过 350KB 自动用 ffmpeg 转码压缩（360x640）再发（实测 287KB 成功、1.3MB 必失败）。摩西红海视频已成功发到微信。
 - fix: ilink-watch.sh typing 指示的 owner.json 路径修正为数据目录（原误读桥目录，导致“正在输入”可能不亮）。
 - feat: 微信发来的图片/各类文档文件保留 15 天、超期自动删除（用户 2026-12-17 定）：ilink-watch.sh 每轮至多每天一次调 prune-media --max-age-days 15，只删数据目录 media/ 内的下载媒体，不动记忆与其它资料；失败不阻塞轮询，dry-run 不删。
+- 运行规则更新（2026-12-17 晚）：微信视频原画质链接改走 Cloudinary（cloud kqn4ibwv，unsigned preset videos，POST api.cloudinary.com/v1_1/kqn4ibwv/video/upload 取 secure_url 文本发微信），绝对禁止 Muse 自带公开链接/remote-storage（弹审核）。规则已写入 AGENTS.md worker 契约与 hook 提示词。猫屁股纸巾盒视频已上传验证并发送；最近视频实测链接再发微信验证。唯一上传脚本 ~/workspace/scripts/upload_video_cloudinary.sh <视频文件>（输出 secure_url），以后只许跑该脚本、禁止自己拼链接。

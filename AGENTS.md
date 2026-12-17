@@ -33,3 +33,11 @@
 - token 过期只通知主人重扫，不循环重启、不反复催促。
 - 不读取共享上下文快照、不写记忆事件文件、不长时间守候，
   除非主人另行明确要求。
+- **视频原画质链接铁律（主人 2026-12-17 定）**：微信里生成/发送视频后，
+  原画质链接只许跑唯一脚本
+  `~/workspace/scripts/upload_video_cloudinary.sh <视频文件>`
+  （上传 Cloudinary cloud `kqn4ibwv`、unsigned preset `videos`，
+  输出 `secure_url`），把输出链接以文本发微信。禁止自己拼
+  Cloudinary 请求，绝对禁止 Muse 自带公开链接 / remote-storage
+  （每次都要主人点审核）。微信内压缩版视频照常发，
+  原画质只走该脚本出的 Cloudinary 链接。
