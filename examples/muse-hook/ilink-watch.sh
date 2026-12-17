@@ -267,24 +267,31 @@ maybe_delayed_ack() {
 
 # Hardened fork: no background version check / update offers.
 
-# 崩溃恢复：上一个 worker 超过 10 分钟没处理完，把消息退回 pending
-# 崩溃恢复：上一个 worker 超过 10 分钟没处理完，把消息退回 pending
-# 注意：必须用 -cmin（inode 变更时间）而非 -mmin（内容修改时间）：
-# worker 用 mv 认领队列时 mtime 保留为消息落盘时间，若消息在 pending 里
-# 积压超过 10 分钟，认领瞬间就会被误判过期、打回 pending 形成乒乓循环。
-# mv 会刷新 ctime，ctime 才是真正的“被认领时间”。
-# 待处理队列里还有批次时不回收：先处理排队中的（它更新），卡住的下一轮再说。
-# 否则 mv 会覆盖掉尚未处理的新批次——覆盖即永久丢失。
-pending_msgs=$(queue_count "$PENDING")
-if [ -f "$PROC" ] && [ "${pending_msgs:-0}" -eq 0 ] && [ -n "$(find "$PROC" -cmin +10 2>/dev/null || true)" ]; then
-  mv "$PROC" "$PENDING"
-  log "recovered stale processing file to pending"
-  # 卡住计时：能被回收说明这一轮处理至少已卡了 10 分钟，起点回拨 600 秒
-  if [ "$(astate stuck_since)" -eq 0 ]; then
-    aset stuck_since $((NOW - 600))
+# 自愈回收（2026-12-17 主人投诉简单问题一直卡住/容易死机）：
+# 长任务已改后台子任务，processing 正常只存在几秒（认领→确认/
+# 派后台→删除）。超过 120 秒还没删 = worker 回合卡住/死了，
+# 把消息合并回 pending（按 message_id 去重，不覆盖新批次）
+# 并重新 wake，不再等旧的 10 分钟。用 ctime 算认领时间
+# （mv 刷新 ctime，mtime 是落盘时间会误判）。
+if [ -f "$PROC" ] && [ "$DRY" != "1" ]; then
+  proc_ctime=$(stat -c %Z "$PROC" 2>/dev/null || echo "$NOW")
+  if [ $((NOW - proc_ctime)) -ge 120 ]; then
+    tmp="$PENDING.tmp.$$"
+    if [ -s "$PENDING" ]; then
+      jq -s '{msgs: ((.[0].msgs // []) + (.[1].msgs // [])) | unique_by(.message_id)}' \
+        "$PROC" "$PENDING" > "$tmp" 2>/dev/null && mv "$tmp" "$PENDING" && rm -f "$PROC"
+    else
+      mv "$PROC" "$PENDING"
+    fi
+    log "self-heal: stale processing (>120s) merged back to pending"
+    if [ "$(astate stuck_since)" -eq 0 ]; then
+      aset stuck_since $((NOW - 120))
+    fi
   fi
 fi
 
+# 先触发损坏队列隔离（queue_count 副作用），隔离后本轮能继续 poll
+queue_count "$PENDING" >/dev/null
 # 有未处理的消息（上一轮拉到、agent 还没吃完）：直接 wake，不再拉新的
 if [ -s "$PENDING" ]; then
   cnt=$(queue_count "$PENDING")

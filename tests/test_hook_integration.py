@@ -9,7 +9,7 @@ ilink.py, pinning the two-phase poll contract end to end:
     there is nothing to wake the worker for)
   * a failing commit leaves the queue intact (never lost, never
     overwritten — the batch will simply be re-fetched next round)
-  * stale-claim recycling never overwrites a non-empty pending queue
+  * stale-claim recycling merges into pending without losing queued msgs
   * a hard crash (empty poll output) is a poll failure, not silence
   * a corrupt pending queue is quarantined (PENDING_CORRUPT), never
     silently treated as empty; a valid empty one stays quiet
@@ -112,7 +112,7 @@ class HookIntegrationTest(unittest.TestCase):
         with open(self.runtime, "w") as f:
             f.write(RUNTIME_STUB)
         with open(SCRIPT_SRC) as f:
-            script = f.read().replace("-cmin +10", "-mmin +10")
+            script = f.read().replace("stat -c %Z", "stat -c %Y")
         self.script = os.path.join(self.dir, "watch.sh")
         with open(self.script, "w") as f:
             f.write(script)
@@ -189,8 +189,10 @@ class HookIntegrationTest(unittest.TestCase):
         with open(pend_path, "w") as f:
             json.dump({"msgs": [{"message_id": 2}]}, f)
         self.run_hook(EMPTY)
-        self.assertEqual(self.pending(), {"msgs": [{"message_id": 2}]})
-        self.assertTrue(os.path.exists(proc))  # deferred, not moved
+        # Self-heal: stale processing merges back, nothing lost.
+        self.assertEqual(self.pending(),
+                         {"msgs": [{"message_id": 1}, {"message_id": 2}]})
+        self.assertFalse(os.path.exists(proc))
 
     def test_crash_output_is_a_poll_failure(self):
         self.run_hook("")
