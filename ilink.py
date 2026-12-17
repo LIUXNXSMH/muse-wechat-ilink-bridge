@@ -3914,6 +3914,158 @@ def _need(argv, n, usage):
     return True
 
 
+# --- Long-task watchdog (2026-12-17 owner complaint: tasks waited
+# very long or vanished silently when nobody asked) ---
+# A worker registers a long task (video generation etc.) with a
+# deadline and heartbeats stage changes. The hook script runs
+# task-watchdog every round; an overdue task proactively messages
+# the user with its status instead of disappearing, escalates
+# every 5 minutes, and after 3x the timeout reports it as
+# probably stuck/failed and asks about retrying. Completion is
+# still pushed by the worker itself; task-done unregisters.
+TASK_NOTIFY_INTERVAL = 300  # seconds between watchdog notices
+
+
+def _tasks_path():
+    return os.path.join(BRIDGE, "tasks.json")
+
+
+@contextlib.contextmanager
+def _tasks_lock():
+    fd = None
+    if fcntl is not None:
+        try:
+            os.makedirs(BRIDGE, exist_ok=True)
+            fd = os.open(os.path.join(BRIDGE, "tasks.lock"),
+                         os.O_CREAT | os.O_RDWR, 0o600)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        except Exception:
+            fd = None
+    try:
+        yield
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except Exception:
+                pass
+
+
+def _load_tasks():
+    try:
+        with open(_tasks_path()) as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_tasks(tasks):
+    os.makedirs(BRIDGE, exist_ok=True)
+    _atomic_write(_tasks_path(), lambda f: json.dump(tasks, f))
+
+
+def cmd_task_start(task_id, to_user_id, timeout_secs, label):
+    now = int(time.time())
+    timeout_secs = max(60, int(timeout_secs))
+    with _tasks_lock():
+        tasks = _load_tasks()
+        tasks[str(task_id)] = {
+            "label": label, "to": to_user_id, "stage": "已开始",
+            "started_at": now, "timeout_secs": timeout_secs,
+            "deadline_at": now + timeout_secs,
+            "last_notify_at": 0, "notify_count": 0, "status": "running",
+        }
+        _save_tasks(tasks)
+    print("TASK_STARTED")
+    return 0
+
+
+def cmd_task_stage(task_id, stage):
+    now = int(time.time())
+    with _tasks_lock():
+        tasks = _load_tasks()
+        task = tasks.get(str(task_id))
+        if not task:
+            print("TASK_NOT_FOUND")
+            return 1
+        task["stage"] = stage
+        task["status"] = "running"
+        task["deadline_at"] = now + int(task.get("timeout_secs", 600))
+        _save_tasks(tasks)
+    print("TASK_STAGE_OK")
+    return 0
+
+
+def cmd_task_done(task_id):
+    with _tasks_lock():
+        tasks = _load_tasks()
+        tasks.pop(str(task_id), None)
+        _save_tasks(tasks)
+    print("TASK_DONE")
+    return 0
+
+
+def cmd_task_fail(task_id, reason):
+    with _tasks_lock():
+        tasks = _load_tasks()
+        task = tasks.pop(str(task_id), None)
+        _save_tasks(tasks)
+    if not task:
+        print("TASK_NOT_FOUND")
+        return 1
+    msg = f"没做成：{task.get('label', '这个任务')}。原因：{reason}。你可以让我重试，或者换个做法。"
+    return cmd_proactive(task["to"], msg, key=f"task-fail-{task_id}")
+
+
+def cmd_task_watchdog(now=None):
+    now = int(now if now is not None else time.time())
+    notices = []
+    with _tasks_lock():
+        tasks = _load_tasks()
+        changed = False
+        for task_id, task in list(tasks.items()):
+            if task.get("status") != "running":
+                continue
+            if now < int(task.get("deadline_at", 0)):
+                continue
+            if (task.get("notify_count", 0) > 0
+                    and now - int(task.get("last_notify_at", 0))
+                    < TASK_NOTIFY_INTERVAL):
+                continue
+            waited_min = max(1, (now - int(task.get("started_at", now))) // 60)
+            label = task.get("label", "这个任务")
+            stage = task.get("stage", "处理中")
+            count = int(task.get("notify_count", 0)) + 1
+            task["notify_count"] = count
+            task["last_notify_at"] = now
+            changed = True
+            if now - int(task.get("started_at", now)) >= 3 * int(task.get("timeout_secs", 600)):
+                task["status"] = "stale"
+                msg = (f"这个任务等太久了，可能已经卡死：{label}（停在“{stage}”，"
+                       f"已等约{waited_min}分钟）。我先按失败报给你，"
+                       f"你说一声我就重试，不会没下文。")
+            elif count == 1:
+                msg = (f"还在处理：{label}。当前阶段：{stage}，已经等了约"
+                       f"{waited_min}分钟，比预计久，我继续盯着，"
+                       f"有结果立刻发你。")
+            else:
+                msg = (f"还没好：{label}（{stage}），已等约{waited_min}分钟。"
+                       f"可能卡住了，我继续跟进；如果最终失败我会主动"
+                       f"告诉你原因，不会没下文。")
+            notices.append((task_id, task["to"], msg, count))
+        if changed:
+            _save_tasks(tasks)
+    sent = 0
+    for task_id, to_user_id, msg, count in notices:
+        if cmd_proactive(to_user_id, msg,
+                         key=f"watchdog-{task_id}-{count}") == 0:
+            sent += 1
+    print(f"TASK_WATCHDOG notified={sent}")
+    return 0
+
+
+
 def main(argv):
     """CLI dispatch. Returns an exit code (does not call sys.exit itself,
     so tests can call it directly)."""
@@ -4065,6 +4217,28 @@ def main(argv):
         else:
             playtime = 0
         return cmd_proactive_media(argv[2], argv[3], 3, playtime, key=key)
+
+    if cmd == "task-start":
+        if not _need(argv, 6, "ilink.py task-start <id> <to> <timeout_secs> <label>"):
+            return 2
+        timeout_secs = _int_arg(argv[4], "ilink.py task-start <id> <to> <timeout_secs> <label>")
+        if timeout_secs is None:
+            return 2
+        return cmd_task_start(argv[2], argv[3], timeout_secs, " ".join(argv[5:]))
+    if cmd == "task-stage":
+        if not _need(argv, 4, "ilink.py task-stage <id> <stage>"):
+            return 2
+        return cmd_task_stage(argv[2], " ".join(argv[3:]))
+    if cmd == "task-done":
+        if not _need(argv, 3, "ilink.py task-done <id>"):
+            return 2
+        return cmd_task_done(argv[2])
+    if cmd == "task-fail":
+        if not _need(argv, 4, "ilink.py task-fail <id> <reason>"):
+            return 2
+        return cmd_task_fail(argv[2], " ".join(argv[3:]))
+    if cmd == "task-watchdog":
+        return cmd_task_watchdog()
     print(__doc__)
     return 2
 

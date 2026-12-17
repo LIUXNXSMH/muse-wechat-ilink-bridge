@@ -70,6 +70,13 @@ if [ "${HATCH_HOOK_DRY_RUN:-0}" != "1" ] && { [ ! -f "$PRUNE_STAMP" ] || [ -n "$
   python3 "${ILINK_CLIENT:-$BRIDGE/ilink.py}" prune-media \
     --max-age-days 15 --max-total-mb 1000000 >/dev/null 2>&1 || true
 fi
+# 长任务看门狗（2026-12-17 主人投诉：不问就等非常久、甚至直接
+# 没了）：每轮检查登记的长任务，超时未完成就主动发微信报状态/
+# 升级报失败，绝不让任务无声消失。无任务时是快速空转，失败不
+# 阻塞轮询，dry-run 不发。
+if [ "${HATCH_HOOK_DRY_RUN:-0}" != "1" ]; then
+  python3 "${ILINK_CLIENT:-$BRIDGE/ilink.py}" task-watchdog >/dev/null 2>&1 || true
+fi
 PENDING=$STATE_DIR/ilink-pending.json
 PROC=$STATE_DIR/ilink-processing.json
 WARM=$STATE_DIR/ilink-warm.json
