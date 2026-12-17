@@ -1,0 +1,29 @@
+# data/ 里是登录凭证和聊天数据，绝对不要提交
+data/
+session.json
+contacts.json
+chatlog.md
+media/
+*.log
+rescan_notified
+
+__pycache__/
+*.pyc
+.venv/
+
+# Hardened fork runtime state (never commit)
+owner.json
+unknown_senders.json
+subscribe_ask.json
+update_offer.json
+version_notify.json
+send_ledger.json
+send_audit.jsonl
+quote_cache.json
+delivery_pending.json
+token_stale.json
+alert-state.json
+poll.log
+qrcode.*
+*.bak-*
+AGENTS.md.new
