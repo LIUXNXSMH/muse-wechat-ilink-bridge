@@ -10,3 +10,4 @@
 - 运行配置（非代码）：常驻守候空闲 4 小时、单次上限 2 小时轮换；ilink 命令必须带 ILINK_DATA_DIR / ILINK_HOOK_STATE_DIR 环境变量。
 - fix: 部署启动垫片 ilink-client.py 的 argv[0] 改为 venv python 全路径（原 "python" 导致虚拟环境包 cryptography 找不到、微信图片下载失败）；cryptography 46.0.7 已装入 .venv，preflight 验证 PASS。注：垫片含本机绝对路径，仅部署机使用，不入库。
 - 已知问题：微信 send-video/send-file 返回 HTTP 500（1.3MB 压缩版亦然），文本发送正常，待排查。
+- fix: 媒体上传 CDN 间歇 HTTP 500——上传失败自动重试 5 次，每次重新申请上传地址；视频超过 350KB 自动用 ffmpeg 转码压缩（360x640）再发（实测 287KB 成功、1.3MB 必失败）。摩西红海视频已成功发到微信。

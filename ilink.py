@@ -2821,22 +2821,37 @@ def _upload_media(to_user_id, data, media_type, token):
         "no_need_thumb": True,
         "base_info": {"channel_version": CHANNEL_VERSION},
     }
-    r = api("POST", "ilink/bot/getuploadurl", body, token=token, timeout=20)
-    upload_param = r.get("upload_param")
-    full_url = r.get("upload_full_url")
-    if full_url and not _is_allowed_weixin_url(full_url):
-        full_url = None
-    if not upload_param and not full_url:
-        raise RuntimeError(f"getuploadurl no upload_param: {str(r)[:200]}")
-    # Prefer a server-provided full upload URL when present; fall back
-    # to the constructed CDN URL otherwise.
-    url = full_url or (
-        f"{CDN_BASE_URL}/upload?encrypted_query_param="
-        f"{quote(upload_param, safe='')}&filekey={filekey}")
-    req = urllib.request.Request(url, data=ciphertext, method="POST",
-                                 headers={"Content-Type": "application/octet-stream"})
-    with urllib.request.urlopen(req, timeout=120) as resp:
-        download_param = resp.headers.get("x-encrypted-param")
+    # CDN upload intermittently returns HTTP 500 (observed 2026-12-17:
+    # same payload fails then succeeds). The upload URL appears
+    # single-use, so each retry re-requests getuploadurl with a fresh
+    # filekey before POSTing again.
+    download_param = None
+    last_exc = None
+    for _attempt in range(5):
+        body["filekey"] = "%032x" % random.getrandbits(128)
+        r = api("POST", "ilink/bot/getuploadurl", body, token=token, timeout=20)
+        upload_param = r.get("upload_param")
+        full_url = r.get("upload_full_url")
+        if full_url and not _is_allowed_weixin_url(full_url):
+            full_url = None
+        if not upload_param and not full_url:
+            raise RuntimeError(f"getuploadurl no upload_param: {str(r)[:200]}")
+        url = full_url or (
+            f"{CDN_BASE_URL}/upload?encrypted_query_param="
+            f"{quote(upload_param, safe='')}&filekey={body['filekey']}")
+        req = urllib.request.Request(url, data=ciphertext, method="POST",
+                                     headers={"Content-Type": "application/octet-stream"})
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                download_param = resp.headers.get("x-encrypted-param")
+            break
+        except urllib.error.HTTPError as e:
+            last_exc = e
+            if e.code < 500:
+                raise
+            time.sleep(2 * (_attempt + 1))
+    if download_param is None and last_exc is not None:
+        raise last_exc
     if not download_param:
         raise RuntimeError("CDN upload: no x-encrypted-param header")
     return {
@@ -2911,6 +2926,20 @@ def cmd_send_media(to_user_id, context_token, path, media_type, playtime_ms=0, k
     except OSError as e:
         print(f"MEDIA_READ_ERROR:{e}")
         return 1
+    # Tencent CDN upload reliably 500s on larger payloads from this
+    # network (observed 2026-12-17: 287KB ok, 489KB+ intermittent,
+    # 1.3MB always fails). Transcode oversized videos down first.
+    if media_type == 5 and os.path.getsize(path) > 350_000:
+        import shutil, subprocess, tempfile
+        if shutil.which("ffmpeg"):
+            tmp = tempfile.mktemp(suffix=".mp4")
+            r = subprocess.run(
+                ["ffmpeg", "-y", "-v", "error", "-i", path,
+                 "-vf", "scale=360:640", "-c:v", "libx264", "-crf", "34",
+                 "-preset", "fast", "-c:a", "aac", "-b:a", "48k", tmp],
+                capture_output=True, timeout=300)
+            if r.returncode == 0 and os.path.exists(tmp) and os.path.getsize(tmp) > 0:
+                path = tmp
     try:
         with open(path, "rb") as f:
             data = f.read()
