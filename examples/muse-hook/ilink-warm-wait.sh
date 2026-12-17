@@ -20,15 +20,15 @@
 #                 since it started — exit (next message wakes fresh)
 #
 # Env: ILINK_HOOK_STATE_DIR (legacy alias ILINK_HOOK_STATE),
-#      ILINK_WARM_IDLE (default 180), ILINK_WARM_TOTAL (default 1800),
+#      ILINK_WARM_IDLE (default 14400), ILINK_WARM_TOTAL (default 3600, owner 2026-12-17: rotate hourly),
 #      ILINK_WARM_POLL (default 1).
 set -uo pipefail
 
 STATE_DIR=${ILINK_HOOK_STATE_DIR:-${ILINK_HOOK_STATE:-$HOME/hooks/state}}
 WARM=$STATE_DIR/ilink-warm.json
 PENDING=$STATE_DIR/ilink-pending.json
-IDLE=${ILINK_WARM_IDLE:-180}
-TOTAL=${ILINK_WARM_TOTAL:-1800}
+IDLE=${ILINK_WARM_IDLE:-14400}
+TOTAL=${ILINK_WARM_TOTAL:-3600}
 POLL=${ILINK_WARM_POLL:-1}
 
 now_s=$(date +%s)
