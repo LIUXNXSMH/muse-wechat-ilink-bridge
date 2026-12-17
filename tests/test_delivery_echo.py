@@ -50,7 +50,8 @@ def _pin_paths(testcase):
         json.dump({"u1": {"context_token": "ctx-1"}}, f)
     for p in (ilink.SEND_AUDIT_FILE, ilink.SEND_LEDGER_FILE,
               ilink.SEND_LEDGER_LOCK_FILE, ilink.DELIVERY_PENDING_FILE,
-              ilink.QUOTE_CACHE_FILE):
+              ilink.QUOTE_CACHE_FILE,
+              os.path.join(DATA_DIR, "typing-state.json")):
         try:
             os.remove(p)
         except FileNotFoundError:
@@ -150,6 +151,33 @@ class SendRecordsPendingTest(unittest.TestCase):
         ent = _pending().get("m1")
         self.assertIsNotNone(ent)
         self.assertEqual((ent["to"], ent["kind"]), ("u1", "text"))
+
+    def test_send_stops_typing_only_when_lit(self):
+        # 2026-12-17 owner complaint: typing indicator flickered and
+        # lingered. A delivered reply must stop a lit indicator at
+        # once, but spend no API call when typing was never lit.
+        calls = []
+
+        def fake_api(method, path, body=None, token=None, timeout=40):
+            calls.append((path, body))
+            if path.endswith("getconfig"):
+                return {"typing_ticket": "tkt"}
+            return {"code": 0, "message_id": "m1"}
+
+        with mock.patch.object(ilink, "api", side_effect=fake_api):
+            code, out = _run(ilink.cmd_send, "u1", "ctx-1", "hi")
+        self.assertIn("SEND_OK", out)
+        self.assertEqual([c[0] for c in calls],
+                         ["ilink/bot/sendmessage"])
+        calls.clear()
+        ilink._typing_mark("u1", True)
+        with mock.patch.object(ilink, "api", side_effect=fake_api):
+            code, out = _run(ilink.cmd_send, "u1", "ctx-1", "hi again")
+        self.assertIn("SEND_OK", out)
+        typing = [c for c in calls if c[0].endswith("sendtyping")]
+        self.assertEqual(len(typing), 1)
+        self.assertEqual(typing[0][1]["status"], 2)
+        self.assertFalse(ilink._typing_lit_recently("u1"))
 
     def test_proactive_records_pending(self):
         with mock.patch.object(

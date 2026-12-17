@@ -46,7 +46,10 @@ trace = os.environ["TRACE_CALLS"]
 HERE = os.path.dirname(os.path.abspath(__file__))
 CURSOR_FILE = os.path.join(HERE, "cursor")
 FAIL_ONCE_FILE = os.path.join(HERE, "fail_commit_once")
-if len(sys.argv) > 1 and sys.argv[1] == "poll":
+if len(sys.argv) > 1 and sys.argv[1] == "typing":
+    with open(trace, "a") as f:
+        f.write("TYPING " + " ".join(sys.argv[2:]) + "\\n")
+elif len(sys.argv) > 1 and sys.argv[1] == "poll":
     cur = ""
     if os.path.exists(CURSOR_FILE):
         with open(CURSOR_FILE) as f:
@@ -204,7 +207,8 @@ class HookIntegrationTest(unittest.TestCase):
 
     def test_warm_worker_suppresses_pending_wake(self):
         # A warm worker (fresh heartbeat) is already watching the queue:
-        # the script must light typing but NOT wake a second worker.
+        # the script must NOT wake a second worker (and pending rounds
+        # no longer re-light typing — see the flicker regression test).
         pend_path = os.path.join(self.state, "ilink-pending.json")
         with open(pend_path, "w") as f:
             json.dump({"msgs": [{"from_user_id": "owner1", "message_id": 21}]}, f)
@@ -326,6 +330,35 @@ class HookIntegrationTest(unittest.TestCase):
         # B2 batch was committed exactly once (see COMMIT order above).
         with open(os.path.join(self.bridge, "cursor")) as f:
             self.assertEqual(f.read(), "B9")
+
+    def test_pending_rounds_do_not_rewake_or_relight_typing(self):
+        # 2026-12-17 owner complaint: "typing... ends, typing again,
+        # never sends". Root causes: every 5s pending round re-lit
+        # typing (flicker while unclaimed) and re-woke the worker
+        # (459 duplicate wakes queued, delaying the real claim).
+        # Now: landing lights typing + wakes once; pending rounds
+        # stay silent until the re-wake interval expires.
+        calls1 = self.run_hook(BATCH)
+        self.assertIn("TYPING owner1 start", calls1)
+        self.assertEqual(calls1.count("WAKE"), 1)
+        open(self.calls, "w").close()
+        calls2 = self.run_hook()
+        self.assertNotIn("WAKE", calls2)
+        self.assertNotIn("TYPING", calls2)
+        self.assertIn("pending already woken", calls2)
+        # Re-wake interval expired (worker may have died): wake again,
+        # still without re-lighting typing.
+        wake_state = os.path.join(self.state, "ilink-wake-state.json")
+        with open(wake_state) as f:
+            state = json.load(f)
+        import time
+        state["last_wake_at"] = int(time.time()) - 3600
+        with open(wake_state, "w") as f:
+            json.dump(state, f)
+        open(self.calls, "w").close()
+        calls3 = self.run_hook()
+        self.assertIn("WAKE pending_wechat_messages", calls3)
+        self.assertNotIn("TYPING", calls3)
 
     def test_pending_wake_reports_real_message_count(self):
         # Regression (2026-10-22 review): the pending branch counted with

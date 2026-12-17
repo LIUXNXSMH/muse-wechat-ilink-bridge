@@ -2695,6 +2695,11 @@ def cmd_send(to_user_id, context_token, text, key=None):
             _record_delivery_pending(str(data["message_id"]), to_user_id,
                                      client_id, "text")
         _clear_token_stale()
+        # 回复已送达，立刻熄掉“对方输入中”（2026-12-17 主人投诉
+        # 输入中反复闪、不发消息）：typing 只应覆盖真处理时段，
+        # 发完还亮着会让人以为还在打字。静默 best-effort，失败
+        # 不影响 SEND_OK，超时压到 5s 不拖住 worker。
+        _typing_stop_quiet(to_user_id, token)
         print("SEND_OK")
         return 0
 
@@ -2763,8 +2768,60 @@ def cmd_typing(to_user_id, status_word):
     except Exception as e:
         print(f"TYPING_ERROR:{e}")
         return 1
+    _typing_mark(to_user_id, status == 1)
     print("TYPING_OK")
     return 0
+
+
+def _typing_mark(to_user_id, on):
+    """Record/clear a lit typing indicator (best-effort). Lets the
+    post-send stop fire only when typing was actually lit, instead
+    of spending an API call after every reply."""
+    try:
+        state = {}
+        if os.path.exists(os.path.join(BRIDGE, "typing-state.json")):
+            with open(os.path.join(BRIDGE, "typing-state.json")) as f:
+                state = json.load(f)
+            if not isinstance(state, dict):
+                state = {}
+        if on:
+            state[to_user_id] = int(time.time())
+        else:
+            state.pop(to_user_id, None)
+        os.makedirs(BRIDGE, exist_ok=True)
+        _atomic_write(os.path.join(BRIDGE, "typing-state.json"), lambda f: json.dump(state, f))
+    except Exception:
+        pass
+
+
+def _typing_lit_recently(to_user_id, max_age=600):
+    try:
+        with open(os.path.join(BRIDGE, "typing-state.json")) as f:
+            state = json.load(f)
+        return int(time.time()) - int(state.get(to_user_id, 0)) < max_age
+    except Exception:
+        return False
+
+
+def _typing_stop_quiet(to_user_id, token):
+    """Best-effort typing stop after a delivered reply. Silent and
+    bounded (5s): the message is already out, so this must never
+    fail, print, or stall the send path. No-op when typing was
+    never lit (or lit long ago and already expired on its own)."""
+    if not _typing_lit_recently(to_user_id):
+        return
+    _typing_mark(to_user_id, False)
+    try:
+        ticket = _typing_ticket(to_user_id, token)
+        if not ticket:
+            return
+        api("POST", "ilink/bot/sendtyping",
+            {"ilink_user_id": to_user_id, "typing_ticket": ticket,
+             "status": 2,
+             "base_info": {"channel_version": CHANNEL_VERSION}},
+            token=token, timeout=5)
+    except Exception:
+        pass
 
 
 def _aes_ecb_encrypt(data: bytes, key: bytes) -> bytes:
@@ -2935,7 +2992,8 @@ def cmd_send_media(to_user_id, context_token, path, media_type, playtime_ms=0, k
             tmp = tempfile.mktemp(suffix=".mp4")
             r = subprocess.run(
                 ["ffmpeg", "-y", "-v", "error", "-i", path,
-                 "-vf", "scale=360:640", "-c:v", "libx264", "-crf", "34",
+                 "-vf", "scale=360:640:force_original_aspect_ratio=decrease:force_divisible_by=2",
+                 "-c:v", "libx264", "-crf", "34",
                  "-preset", "fast", "-c:a", "aac", "-b:a", "48k", tmp],
                 capture_output=True, timeout=300)
             if r.returncode == 0 and os.path.exists(tmp) and os.path.getsize(tmp) > 0:

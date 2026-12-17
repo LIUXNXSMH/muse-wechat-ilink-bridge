@@ -74,6 +74,7 @@ PENDING=$STATE_DIR/ilink-pending.json
 PROC=$STATE_DIR/ilink-processing.json
 WARM=$STATE_DIR/ilink-warm.json
 COMMIT_PENDING=$STATE_DIR/ilink-commit-pending.json
+WAKE_STATE=$STATE_DIR/ilink-wake-state.json
 RESCAN=$BRIDGE/rescan_notified
 POLLLOG=$BRIDGE/poll.log
 ALERT=$BRIDGE/alert-state.json
@@ -183,6 +184,36 @@ aset() {
   mv "$tmp" "$ALERT" 2>/dev/null || true
 }
 
+# Wake 去重（2026-12-17 主人投诉等待太久后加）：pending 未被认领时，
+# 旧逻辑每轮（5s）都 wake 一次，重复唤醒在交付对话里排队堆积
+# （实测积压 459 个），真正认领的 worker 反而被堵在队列后面，
+# 越等越久。改法：同一批只 wake 一次，之后安静等待；满
+# ILINK_REWAKE_SECS（默认 90s）仍未认领才补 wake 一次（worker
+# 死了/唤醒丢了的自愈），卡住告警到期时照常 wake 带出。
+batch_key() {
+  jq -r '[.msgs[]? | (.message_id // "" | tostring)] | join(",")' "$1" 2>/dev/null || echo ""
+}
+record_wake() {
+  [ "$DRY" = "1" ] && return 0
+  local tmp="$WAKE_STATE.tmp.$$"
+  jq -n --arg k "$1" --argjson t "$NOW" '{key: $k, last_wake_at: $t}' \
+    > "$tmp" 2>/dev/null && mv "$tmp" "$WAKE_STATE" 2>/dev/null || true
+}
+# 返回 0 = 应该 wake（新批次/补唤醒到期），1 = 已唤醒过、安静等
+should_wake() {
+  [ "$DRY" = "1" ] && return 0
+  local key=$1 prev_key prev_at rewake=${ILINK_REWAKE_SECS:-90}
+  case "$rewake" in ''|*[!0-9]*) rewake=90 ;; esac
+  prev_key=$(jq -r '.key // empty' "$WAKE_STATE" 2>/dev/null || true)
+  prev_at=$(jq -r '.last_wake_at // 0' "$WAKE_STATE" 2>/dev/null || echo 0)
+  case "$prev_at" in ''|*[!0-9]*) prev_at=0 ;; esac
+  if [ -n "$key" ] && [ "$key" = "$prev_key" ] \
+     && [ $((NOW - prev_at)) -lt "$rewake" ]; then
+    return 1
+  fi
+  return 0
+}
+
 # Hardened fork: no background version check / update offers.
 
 # 崩溃恢复：上一个 worker 超过 10 分钟没处理完，把消息退回 pending
@@ -208,12 +239,12 @@ if [ -s "$PENDING" ]; then
   cnt=$(queue_count "$PENDING")
   if [ "$cnt" -gt 0 ] 2>/dev/null; then
     log "pending $cnt messages waiting"
-    # Leftover batches also light the typing indicator immediately (owner only)
-    owner=$(jq -r '.owner_id // empty' "${ILINK_DATA_DIR:-$HOME/wechat-ilink-data}/owner.json" 2>/dev/null || true)
-    sender=$(jq -r '.msgs[0].from_user_id // empty' "$PENDING" 2>/dev/null || true)
-    if [ -n "$owner" ] && [ "$sender" = "$owner" ]; then
-      python3 "${ILINK_CLIENT:-$BRIDGE/ilink.py}" typing "$sender" start >/dev/null 2>&1 || true
-    fi
+    # 不在这里点 typing（2026-12-17 主人投诉“对方输入中…结束又
+    # 输入中、一直不发消息”）：pending 未被认领 = 还没真正处理，
+    # 旧逻辑每轮重亮 typing，指示在两轮之间过期熄灭再亮起，
+    # 就是主人看到的反复闪。typing 只在批次落盘时亮一次（表示
+    # 已收到）和 worker 认领后由 worker 亮（真处理中），发送
+    # 成功后 ilink.py 自动 typing stop。
     # 卡住告警：积压起点距今 >=10 分钟且距上次告警 >=1 小时，随 wake 带出
     extra=""
     stuck_since=$(astate stuck_since)
@@ -226,8 +257,12 @@ if [ -s "$PENDING" ]; then
     if warm_alive; then
       log "warm worker on duty, $cnt pending left to it"
       silent "warm worker on duty"
-    else
+    elif [ -n "$extra" ] || should_wake "$(batch_key "$PENDING")"; then
+      record_wake "$(batch_key "$PENDING")"
       wake "pending_wechat_messages" "{\"count\":$cnt,\"pending_file\":\"$PENDING\"$extra}"
+    else
+      log "pending $cnt already woken, waiting for worker (no duplicate wake)"
+      silent "pending already woken"
     fi
   else
     silent "pending file empty"
@@ -364,6 +399,7 @@ else
           log "warm worker on duty, batch left to it"
           silent "warm worker on duty"
         else
+          record_wake "$(batch_key "$PENDING")"
           wake "new_wechat_messages" "{\"count\":$cnt,\"pending_file\":\"$PENDING\"$rec_extra}"
         fi
       fi
