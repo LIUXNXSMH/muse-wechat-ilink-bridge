@@ -2,7 +2,7 @@
 
 基线：上游 `gfydfhcf/wechat-ilink-muse-bridge`
 `1c3d84872685a18c15b3688a93b1316d3eb59faa`（MIT，保留 LICENSE 与署名）。
-演示图片（docs/*.jpg）未导入本私有仓库。
+演示图片（docs/*.jpg）与上游 CI workflow（.github/workflows/ci.yml，集成无 workflows 权限）未导入本私有仓库。
 
 ## 已应用
 

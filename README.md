@@ -1,7 +1,6 @@
 # Muse 微信接入桥（硬化版）
 
 > 项目状态：**代码已导入并完成硬化补丁，未部署、未扫码登录**。
-> 仓库预期名称：`muse-wechat-ilink-bridge`（当前仓库名 `use-wechat-ilink-bridge` 少了开头的 `m`，待在 GitHub Settings 中改名）。
 
 ## 项目目标
 
