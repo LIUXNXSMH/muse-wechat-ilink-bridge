@@ -290,12 +290,44 @@ if [ -f "$PROC" ] && [ "$DRY" != "1" ]; then
   fi
 fi
 
+# 寒暄秒回（主人 2026-12-17 批准：简单对话 9-12 秒太久）：
+# 单条纯寒暄/确认，桥直接预设回复（约2秒），不唤醒 worker。
+# 只限明确清单，真问题/任务一律走 worker 本人答。
+fast_reply() {
+  [ "$DRY" = "1" ] && return 1
+  local text to ctx mid reply
+  text=$(jq -r 'if (.msgs|length)==1 and .msgs[0].kind=="text" then (.msgs[0].text // "") else "" end' "$PENDING" 2>/dev/null)
+  case "$text" in
+    "你好"|"您好"|"你好呀"|"hi"|"Hi"|"HI"|"hello"|"Hello") reply="你好呀 😊 我在呢，有事直接说 👀" ;;
+    "在吗"|"在么"|"在不在"|"人呢") reply="在的在的 😊 你说 👀" ;;
+    "好的"|"好"|"嗯"|"嗯嗯"|"ok"|"OK"|"Ok"|"收到"|"知道了") reply="好嘞 😊" ;;
+    "谢谢"|"谢谢你"|"多谢") reply="不客气呀 😊" ;;
+    "哈哈"|"哈哈哈"|"呵呵") reply="哈哈 😄" ;;
+    "晚安") reply="晚安 🌙 好好休息 😊" ;;
+    "早安"|"早上好") reply="早上好 ☀️😊" ;;
+    *) return 1 ;;
+  esac
+  to=$(jq -r '.msgs[0].from_user_id // ""' "$PENDING")
+  ctx=$(jq -r '.msgs[0].context_token // ""' "$PENDING")
+  mid=$(jq -r '.msgs[0].message_id // ""' "$PENDING")
+  [ -n "$to" ] && [ -n "$ctx" ] && [ -n "$mid" ] || return 1
+  if printf '%s' "$reply" | python3 "${ILINK_CLIENT:-$BRIDGE/ilink.py}" send "$to" "$ctx" - --key "$mid" >/dev/null 2>&1; then
+    rm -f "$PENDING"
+    log "fast reply sent for greeting"
+    return 0
+  fi
+  return 1
+}
+
 # 先触发损坏队列隔离（queue_count 副作用），隔离后本轮能继续 poll
 queue_count "$PENDING" >/dev/null
 # 有未处理的消息（上一轮拉到、agent 还没吃完）：直接 wake，不再拉新的
 if [ -s "$PENDING" ]; then
   cnt=$(queue_count "$PENDING")
   if [ "$cnt" -gt 0 ] 2>/dev/null; then
+    if fast_reply; then
+      silent "fast greeting reply sent"
+    fi
     log "pending $cnt messages waiting"
     # 不在这里点 typing（2026-12-17 主人投诉“对方输入中…结束又
     # 输入中、一直不发消息”）：pending 未被认领 = 还没真正处理，
@@ -441,6 +473,10 @@ else
         printf '%s' "$out" | jq -c '{msgs}' > "$tmp"
         mv "$tmp" "$PENDING"
         log "received $cnt messages"
+        do_commit
+        if fast_reply; then
+          silent "fast greeting reply sent"
+        fi
         # Light the "typing..." indicator the moment the batch lands (owner
         # only) instead of waiting for the worker agent to boot — the worker's
         # own typing start then just acts as a keep-alive refresh.
@@ -449,7 +485,6 @@ else
         if [ -n "$owner" ] && [ "$sender" = "$owner" ]; then
           python3 "${ILINK_CLIENT:-$BRIDGE/ilink.py}" typing "$sender" start >/dev/null 2>&1 || true
         fi
-        do_commit
         rec_extra=""
         if [ -n "$recovered" ]; then rec_extra=",\"recovered\":$recovered"; fi
         if [ -z "$recovered" ] && warm_alive; then
