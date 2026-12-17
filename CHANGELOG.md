@@ -14,3 +14,4 @@
 - fix: ilink-watch.sh typing 指示的 owner.json 路径修正为数据目录（原误读桥目录，导致“正在输入”可能不亮）。
 - feat: 微信发来的图片/各类文档文件保留 15 天、超期自动删除（用户 2026-12-17 定）：ilink-watch.sh 每轮至多每天一次调 prune-media --max-age-days 15，只删数据目录 media/ 内的下载媒体，不动记忆与其它资料；失败不阻塞轮询，dry-run 不删。
 - 运行规则更新（2026-12-17 晚）：微信视频原画质链接改走 Cloudinary（cloud kqn4ibwv，unsigned preset videos，POST api.cloudinary.com/v1_1/kqn4ibwv/video/upload 取 secure_url 文本发微信），绝对禁止 Muse 自带公开链接/remote-storage（弹审核）。规则已写入 AGENTS.md worker 契约与 hook 提示词。猫屁股纸巾盒视频已上传验证并发送；最近视频实测链接再发微信验证。唯一上传脚本 ~/workspace/scripts/upload_video_cloudinary.sh <视频文件>（输出 secure_url），以后只许跑该脚本、禁止自己拼链接。
+- fix: 常驻守候轮询间隔改回 1 秒（用户 2026-12-17 定）：ilink-warm-wait.sh 的 ILINK_WARM_POLL 默认值 5 → 1，hook 提示词本已显式传 ILINK_WARM_POLL=1，现默认值与之统一、漏传环境变量也不再变慢。注：hook 外层触发间隔 5 秒是系统下限，每轮是 getupdates 长轮询（服务端 hold、有消息立刻返回），不构成 5 秒延迟。
