@@ -473,10 +473,13 @@ else
         printf '%s' "$out" | jq -c '{msgs}' > "$tmp"
         mv "$tmp" "$PENDING"
         log "received $cnt messages"
-        do_commit
+        # 秒回先于 commit（commit API 慢）；commit 失败消息会重拉，
+        # 发送幂等键去重，不会重复回复。
         if fast_reply; then
+          do_commit
           silent "fast greeting reply sent"
         fi
+        do_commit
         # Light the "typing..." indicator the moment the batch lands (owner
         # only) instead of waiting for the worker agent to boot — the worker's
         # own typing start then just acts as a keep-alive refresh.
